@@ -10,8 +10,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.UUID;
-
 @Service
 public class TransferInitiationService {
 
@@ -27,8 +25,40 @@ public class TransferInitiationService {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public String createPendingTransfer(TransferRequest request) {
+    public String createPendingTransfer(
+            TransferRequest request,
+            String transactionId
+    ) {
 
+        // STEP 1: Check whether transfer already exists.
+        var existingTransfer =
+                transferRepository.findByTransactionId(transactionId);
+
+        if (existingTransfer.isPresent()) {
+
+            Transfer transfer = existingTransfer.get();
+
+            // STEP 2: Validate existing transfer against retry request.
+            boolean sameRequest =
+                    transfer.getFromAccount().getId()
+                            .equals(request.fromAccountId())
+                            &&
+                            transfer.getToAccount().getId()
+                                    .equals(request.toAccountId())
+                            &&
+                            transfer.getAmount().compareTo(request.amount()) == 0;
+
+            if (!sameRequest) {
+                throw new IllegalStateException(
+                        "Transaction ID already exists with different request data"
+                );
+            }
+
+            // Reuse existing transfer. Do not insert another row.
+            return transfer.getTransactionId();
+        }
+
+        // STEP 3: Create transfer only when it does not exist.
         Account fromAccount = accountRepository
                 .findById(request.fromAccountId())
                 .orElseThrow(() ->
@@ -49,7 +79,7 @@ public class TransferInitiationService {
 
         Transfer transfer = new Transfer();
 
-        transfer.setTransactionId(UUID.randomUUID().toString());
+        transfer.setTransactionId(transactionId);
         transfer.setFromAccount(fromAccount);
         transfer.setToAccount(toAccount);
         transfer.setAmount(request.amount());
@@ -60,4 +90,3 @@ public class TransferInitiationService {
         return savedTransfer.getTransactionId();
     }
 }
-

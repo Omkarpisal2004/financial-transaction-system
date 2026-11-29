@@ -15,6 +15,10 @@ import java.time.LocalDateTime;
                 @Index(
                         name = "idx_reconciliation_run_started_at",
                         columnList = "started_at"
+                ),
+                @Index(
+                        name = "idx_recon_status_processing_started_at",
+                        columnList = "status, processing_started_at"
                 )
         }
 )
@@ -26,6 +30,9 @@ public class Reconciliation{
 
     @Column(name = "started_at", nullable = false, updatable = false)
     private LocalDateTime startedAt;
+
+    @Column(name = "processing_started_at")
+    private LocalDateTime processingStartedAt;
 
     @Column(name = "completed_at")
     private LocalDateTime completedAt;
@@ -52,6 +59,7 @@ public class Reconciliation{
 
     public enum RunStatus {
         RUNNING,
+        PROCESSING,
         COMPLETED,
         FAILED
     }

@@ -1,5 +1,6 @@
 package com.financialtransaction.idempotency.entity;
 
+import com.financialtransaction.user.entity.User;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
@@ -21,6 +22,10 @@ import java.time.LocalDateTime;
                 @Index(
                         name = "idx_idempotency_created_at",
                         columnList = "created_at"
+                ),
+                @Index(
+                        name = "idx_idempotency_user_id",
+                        columnList = "user_id"
                 )
         }
 )
@@ -51,6 +56,17 @@ public class IdempotencyRecord {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private IdempotencyStatus status;
+
+    @Column(name = "transaction_id", length = 36, unique = true)
+    private String transactionId;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = true)
+    @JoinColumn(
+            name = "user_id",
+            nullable = true,
+            foreignKey = @ForeignKey(name = "fk_idempotency_user")
+    )
+    private User user;
 
     @Column(
             name = "created_at",

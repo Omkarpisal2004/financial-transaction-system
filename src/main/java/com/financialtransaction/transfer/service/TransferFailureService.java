@@ -20,7 +20,7 @@ public class TransferFailureService {
     public void markFailed(String transactionId, String failureReason) {
 
         Transfer transfer = transferRepository
-                .findByTransactionId(transactionId)
+                .findByTransactionIdForUpdate(transactionId)
                 .orElseThrow(() ->
                         new IllegalArgumentException(
                                 "Transfer not found: " + transactionId

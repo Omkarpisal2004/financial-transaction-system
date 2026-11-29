@@ -10,7 +10,6 @@ import com.financialtransaction.reconciliation.dto.ReconciliationReport;
 import com.financialtransaction.reconciliation.dto.TransferReconciliationItem;
 import com.financialtransaction.reconciliation.repository.ReconciliationExceptionRepository;
 import com.financialtransaction.reconciliation.repository.ReconciliationRunRepository;
-import com.financialtransaction.reconciliation.service.ReconciliationService;
 import com.financialtransaction.transfer.entity.Transfer;
 import com.financialtransaction.transfer.entity.TransferStatus;
 import com.financialtransaction.transfer.repository.TransferRepository;
@@ -20,6 +19,10 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import com.financialtransaction.reconciliation.entity.Reconciliation;
+import com.financialtransaction.reconciliation.service.ReconciliationProcessingService;
+
+import java.util.Optional;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -37,7 +40,7 @@ class ReconciliationServiceTest {
     private LedgerEntryRepository ledgerEntryRepository;
 
     @InjectMocks
-    private ReconciliationService reconciliationService;
+    private ReconciliationProcessingService processingService;
 
     @Mock
     private AccountRepository accountRepository;
@@ -55,6 +58,7 @@ class ReconciliationServiceTest {
     private Account sender;
     private Account receiver;
     private Transfer successfulTransfer;
+    private Reconciliation reconciliationRun;
 
     @BeforeEach
     void setUp() {
@@ -71,7 +75,16 @@ class ReconciliationServiceTest {
         successfulTransfer.setToAccount(receiver);
         successfulTransfer.setAmount(new BigDecimal("2000.0000"));
         successfulTransfer.setStatus(TransferStatus.SUCCESS);
+        reconciliationRun = new Reconciliation();
+        reconciliationRun.setStatus(Reconciliation.RunStatus.PROCESSING);
+
+        when(runRepository.findByIdForUpdate(1L))
+                .thenReturn(Optional.of(reconciliationRun));
+
+        when(accountRepository.findAll())
+                .thenReturn(List.of());
     }
+
 
     @Test
     void successfulTransferWithCorrectLedgerEntries_shouldReconcile() {
@@ -86,9 +99,9 @@ class ReconciliationServiceTest {
         );
 
         ReconciliationReport report =
-                reconciliationService.reconcileTransfers();
+                processingService.process(1L);
 
-        assertEquals(1, report.totalSuccessfulTransfers());
+        assertEquals(1, report.successfulTransfers());
         assertEquals(1, report.reconciledTransfers());
         assertEquals(0, report.inconsistentTransfers());
         assertTrue(report.discrepancies().isEmpty());
@@ -99,9 +112,9 @@ class ReconciliationServiceTest {
         mockRepositories(List.of(successfulTransfer), List.of());
 
         ReconciliationReport report =
-                reconciliationService.reconcileTransfers();
+                processingService.process(1L);
 
-        assertEquals(1, report.totalSuccessfulTransfers());
+        assertEquals(1, report.successfulTransfers());
         assertEquals(0, report.reconciledTransfers());
         assertEquals(1, report.inconsistentTransfers());
 
@@ -128,7 +141,7 @@ class ReconciliationServiceTest {
         );
 
         ReconciliationReport report =
-                reconciliationService.reconcileTransfers();
+                processingService.process(1L);
 
         assertEquals(1, report.inconsistentTransfers());
 
@@ -151,7 +164,7 @@ class ReconciliationServiceTest {
         );
 
         ReconciliationReport report =
-                reconciliationService.reconcileTransfers();
+                processingService.process(1L);
 
         assertEquals(1, report.inconsistentTransfers());
         assertTrue(report.discrepancies().getFirst()
@@ -174,7 +187,7 @@ class ReconciliationServiceTest {
         );
 
         ReconciliationReport report =
-                reconciliationService.reconcileTransfers();
+                processingService.process(1L);
 
         assertEquals(1, report.inconsistentTransfers());
         assertTrue(report.discrepancies().getFirst()
@@ -194,7 +207,7 @@ class ReconciliationServiceTest {
         );
 
         ReconciliationReport report =
-                reconciliationService.reconcileTransfers();
+                processingService.process(1L);
 
         assertEquals(1, report.inconsistentTransfers());
         assertTrue(report.discrepancies().getFirst()
@@ -216,7 +229,7 @@ class ReconciliationServiceTest {
         );
 
         ReconciliationReport report =
-                reconciliationService.reconcileTransfers();
+                processingService.process(1L);
 
         assertEquals(2, report.inconsistentTransfers());
 
@@ -231,14 +244,14 @@ class ReconciliationServiceTest {
             Transfer transfer,
             Account account,
             EntryType type,
-            String amount
-    ) {
-        LedgerEntry entry = new LedgerEntry();
-        entry.setTransfer(transfer);
-        entry.setAccount(account);
-        entry.setEntryType(type);
-        entry.setAmount(new BigDecimal(amount));
-        return entry;
+            String amount) {
+
+        return new LedgerEntry(
+                transfer,
+                account,
+                type,
+                new BigDecimal(amount)
+        );
     }
 
     private void mockRepositories(
@@ -260,7 +273,7 @@ class ReconciliationServiceTest {
         );
 
         ReconciliationReport report =
-                reconciliationService.reconcileTransfers();
+                processingService.process(1L);
 
         assertEquals(1, report.inconsistentTransfers());
 
@@ -282,7 +295,7 @@ class ReconciliationServiceTest {
         );
 
         ReconciliationReport report =
-                reconciliationService.reconcileTransfers();
+                processingService.process(1L);
 
         assertEquals(1, report.inconsistentTransfers());
 
@@ -307,7 +320,7 @@ class ReconciliationServiceTest {
         );
 
         ReconciliationReport report =
-                reconciliationService.reconcileTransfers();
+                processingService.process(1L);
 
         assertEquals(1, report.inconsistentTransfers());
 
@@ -332,7 +345,7 @@ class ReconciliationServiceTest {
         );
 
         ReconciliationReport report =
-                reconciliationService.reconcileTransfers();
+                processingService.process(1L);
 
         assertEquals(1, report.inconsistentTransfers());
 
@@ -356,7 +369,7 @@ class ReconciliationServiceTest {
         );
 
         ReconciliationReport report =
-                reconciliationService.reconcileTransfers();
+                processingService.process(1L);
 
         assertEquals(1, report.inconsistentTransfers());
 
@@ -365,6 +378,35 @@ class ReconciliationServiceTest {
 
         assertTrue(issues.contains("EXPECTED_2_LEDGER_ENTRIES_BUT_FOUND_3"));
         assertTrue(issues.contains("EXPECTED_1_CREDIT_BUT_FOUND_2"));
+    }
+
+    @Test
+    void successfulTransfersCount_shouldIncludeOnlySuccessStatus() {
+
+        Transfer failedTransfer = new Transfer();
+        failedTransfer.setId(101L);
+        failedTransfer.setFromAccount(sender);
+        failedTransfer.setToAccount(receiver);
+        failedTransfer.setAmount(new BigDecimal("1000.0000"));
+        failedTransfer.setStatus(TransferStatus.FAILED);
+
+        Transfer pendingTransfer = new Transfer();
+        pendingTransfer.setId(102L);
+        pendingTransfer.setFromAccount(sender);
+        pendingTransfer.setToAccount(receiver);
+        pendingTransfer.setAmount(new BigDecimal("500.0000"));
+        pendingTransfer.setStatus(TransferStatus.PENDING);
+
+        mockRepositories(
+                List.of(successfulTransfer, failedTransfer, pendingTransfer),
+                List.of()
+        );
+
+        ReconciliationReport report =
+                processingService.process(1L);
+
+        assertEquals(3, report.transfersChecked());
+        assertEquals(1, report.successfulTransfers());
     }
 }
 

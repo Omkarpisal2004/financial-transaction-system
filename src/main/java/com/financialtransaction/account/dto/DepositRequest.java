@@ -11,9 +11,9 @@ import java.math.BigDecimal;
 public record DepositRequest(
 
         @Schema(
-                description = "Amount to deposit. Must be greater than zero and can have up to 4 decimal places.",
+                description = "Amount to deposit. Must be greater than zero and can have up to 2 decimal places.",
                 example = "5000.00",
-                minimum = "0.0001",
+                minimum = "0.01",
                 requiredMode = Schema.RequiredMode.REQUIRED
         )
         @NotNull(message = "Deposit amount is required")
@@ -24,8 +24,8 @@ public record DepositRequest(
         )
         @Digits(
                 integer = 15,
-                fraction = 4,
-                message = "Deposit amount must have at most 4 decimal places"
+                fraction = 2,
+                message = "Deposit amount must have at most 2 decimal places"
         )
         BigDecimal amount
 

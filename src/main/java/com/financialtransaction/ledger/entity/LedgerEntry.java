@@ -4,13 +4,11 @@ import com.financialtransaction.account.entity.Account;
 import com.financialtransaction.transfer.entity.Transfer;
 import jakarta.persistence.*;
 import lombok.Getter;
-import lombok.Setter;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 @Getter
-@Setter
 @Entity
 @Table(
         name = "ledger_entries",
@@ -19,8 +17,24 @@ import java.time.LocalDateTime;
                 @Index(name = "idx_ledger_transfer_id", columnList = "transfer_id")
         }
 )
-
 public class LedgerEntry {
+
+    // Required by JPA
+    protected LedgerEntry() {
+    }
+
+    // Constructor for creating immutable ledger entries
+    public LedgerEntry(
+            Transfer transfer,
+            Account account,
+            EntryType entryType,
+            BigDecimal amount) {
+
+        this.transfer = transfer;
+        this.account = account;
+        this.entryType = entryType;
+        this.amount = amount;
+    }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -34,8 +48,11 @@ public class LedgerEntry {
     private Transfer transfer;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "account_id", nullable = false,
-            foreignKey = @ForeignKey(name = "fk_ledger_account"))
+    @JoinColumn(
+            name = "account_id",
+            nullable = false,
+            foreignKey = @ForeignKey(name = "fk_ledger_account")
+    )
     private Account account;
 
     @Enumerated(EnumType.STRING)
@@ -52,5 +69,4 @@ public class LedgerEntry {
     protected void onCreate() {
         createdAt = LocalDateTime.now();
     }
-
 }

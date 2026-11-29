@@ -3,6 +3,7 @@ package com.financialtransaction.security.filter;
 import com.financialtransaction.security.jwt.JwtUtil;
 import com.financialtransaction.security.userdetails.CustomUserDetailsService;
 import com.financialtransaction.security.userdetails.UserPrincipal;
+import io.jsonwebtoken.JwtException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -41,13 +42,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         String authHeader = request.getHeader("Authorization");
 
-        // No token: let Spring Security authorization rules decide.
         if (authHeader == null || authHeader.isBlank()) {
             filterChain.doFilter(request, response);
             return;
         }
 
-        // A supplied Authorization header must use Bearer authentication.
         if (!authHeader.startsWith("Bearer ")) {
             writeUnauthorized(response);
             return;
@@ -87,7 +86,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 return;
             }
 
-
             if (!userDetails.isEnabled()
                     || !userDetails.isAccountNonLocked()) {
                 SecurityContextHolder.clearContext();
@@ -105,16 +103,15 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             SecurityContextHolder.getContext()
                     .setAuthentication(authentication);
 
-            filterChain.doFilter(request, response);
+        } catch (UsernameNotFoundException | JwtException | IllegalArgumentException ex) {
+            SecurityContextHolder.clearContext();
+            writeUnauthorized(response);
+            return;
 
-        } catch (UsernameNotFoundException ex) {
-            SecurityContextHolder.clearContext();
-            writeUnauthorized(response);
-        } catch (io.jsonwebtoken.JwtException
-                 | IllegalArgumentException ex) {
-            SecurityContextHolder.clearContext();
-            writeUnauthorized(response);
         }
+
+        // Keep downstream execution outside the authentication try-catch.
+        filterChain.doFilter(request, response);
     }
 
     private void writeUnauthorized(HttpServletResponse response)

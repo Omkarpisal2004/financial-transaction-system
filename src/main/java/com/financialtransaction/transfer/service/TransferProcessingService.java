@@ -3,16 +3,18 @@ package com.financialtransaction.transfer.service;
 import com.financialtransaction.account.entity.Account;
 import com.financialtransaction.account.entity.AccountStatus;
 import com.financialtransaction.account.repository.AccountRepository;
-import com.financialtransaction.audit.event.TransferCompleteEvent;
+import com.financialtransaction.audit.entity.AuditAction;
+import com.financialtransaction.audit.entity.AuditResult;
 import com.financialtransaction.ledger.entity.EntryType;
 import com.financialtransaction.ledger.entity.LedgerEntry;
 import com.financialtransaction.ledger.repository.LedgerEntryRepository;
+import com.financialtransaction.outbox.entity.OutboxEvent;
+import com.financialtransaction.outbox.repository.OutboxEventRepository;
 import com.financialtransaction.transfer.dto.TransferRequest;
 import com.financialtransaction.transfer.dto.TransferResponse;
 import com.financialtransaction.transfer.entity.Transfer;
 import com.financialtransaction.transfer.entity.TransferStatus;
 import com.financialtransaction.transfer.repository.TransferRepository;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,18 +25,18 @@ public class TransferProcessingService {
     private final AccountRepository accountRepository;
     private final TransferRepository transferRepository;
     private final LedgerEntryRepository ledgerEntryRepository;
-    private final ApplicationEventPublisher eventPublisher;
+    private final OutboxEventRepository outboxEventRepository;
 
     public TransferProcessingService(
             AccountRepository accountRepository,
             TransferRepository transferRepository,
             LedgerEntryRepository ledgerEntryRepository,
-            ApplicationEventPublisher eventPublisher
+            OutboxEventRepository outboxEventRepository
     ) {
         this.accountRepository = accountRepository;
         this.transferRepository = transferRepository;
         this.ledgerEntryRepository = ledgerEntryRepository;
-        this.eventPublisher = eventPublisher;
+        this.outboxEventRepository = outboxEventRepository;
     }
 
     @Transactional
@@ -46,7 +48,7 @@ public class TransferProcessingService {
 
         // Fetch existing PENDING transfer.
         Transfer transfer = transferRepository
-                .findByTransactionId(transactionId)
+                .findByTransactionIdForUpdate(transactionId)
                 .orElseThrow(() ->
                         new IllegalArgumentException(
                                 "Transfer not found: " + transactionId
@@ -191,35 +193,39 @@ public class TransferProcessingService {
         Transfer savedTransfer = transferRepository.save(transfer);
 
         // Create DEBIT ledger entry.
-        LedgerEntry debitEntry = new LedgerEntry();
-
-        debitEntry.setTransfer(savedTransfer);
-        debitEntry.setAccount(fromAccount);
-        debitEntry.setEntryType(EntryType.DEBIT);
-        debitEntry.setAmount(request.amount());
+        LedgerEntry debitEntry = new LedgerEntry(
+                savedTransfer,
+                fromAccount,
+                EntryType.DEBIT,
+                request.amount()
+        );
 
         ledgerEntryRepository.save(debitEntry);
 
-        // Create CREDIT ledger entry.
-        LedgerEntry creditEntry = new LedgerEntry();
 
-        creditEntry.setTransfer(savedTransfer);
-        creditEntry.setAccount(toAccount);
-        creditEntry.setEntryType(EntryType.CREDIT);
-        creditEntry.setAmount(request.amount());
+// Create CREDIT ledger entry.
+        LedgerEntry creditEntry = new LedgerEntry(
+                savedTransfer,
+                toAccount,
+                EntryType.CREDIT,
+                request.amount()
+        );
 
         ledgerEntryRepository.save(creditEntry);
 
-        // Event listener executes AFTER_COMMIT.
-        eventPublisher.publishEvent(
-                new TransferCompleteEvent(
-                        currentUserId,
-                        savedTransfer.getTransactionId(),
-                        "Transferred " + request.amount()
-                                + " from account " + fromAccount.getId()
-                                + " to " + toAccount.getId()
-                )
+
+        // Persist audit event in the same financial transaction.
+        OutboxEvent outboxEvent = new OutboxEvent(
+                currentUserId,
+                AuditAction.TRANSFER_COMPLETED,
+                savedTransfer.getTransactionId(),
+                AuditResult.SUCCESS,
+                "Transferred " + request.amount()
+                        + " from account " + fromAccount.getId()
+                        + " to " + toAccount.getId()
         );
+
+        outboxEventRepository.save(outboxEvent);
 
         return TransferResponse.from(savedTransfer);
     }

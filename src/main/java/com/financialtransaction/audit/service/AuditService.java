@@ -1,6 +1,8 @@
 package com.financialtransaction.audit.service;
 
 import com.financialtransaction.audit.entity.AuditLog;
+import com.financialtransaction.audit.entity.AuditAction;
+import com.financialtransaction.audit.entity.AuditResult;
 import com.financialtransaction.audit.repository.AuditLogRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -18,19 +20,19 @@ public class AuditService {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void log(
             Long userId,
-            String action,
+            AuditAction action,
             String transactionId,
-            String result,
-            String details) {
+            AuditResult result,
+            String details
+    ) {
 
-        AuditLog auditLog = new AuditLog();
-
-        auditLog.setUserId(userId);
-        auditLog.setAction(action);
-        auditLog.setTransactionId(transactionId);
-        auditLog.setResult(result);
-        auditLog.setDetails(details);
-
+        AuditLog auditLog = new AuditLog(
+                userId,
+                action,
+                transactionId,
+                result,
+                details
+        );
 
         auditLogRepository.saveAndFlush(auditLog);
     }

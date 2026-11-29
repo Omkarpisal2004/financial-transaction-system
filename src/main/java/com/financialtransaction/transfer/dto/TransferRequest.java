@@ -39,7 +39,7 @@ public record TransferRequest(
         @DecimalMin(value = "0.0", inclusive = false,
                 message = "Transfer amount must be greater than zero")
         @Digits(integer = 15, fraction = 2,
-                message = "Transfer amount must have at most 4 decimal places")
+                message = "Transfer amount must have at most 2 decimal places")
         BigDecimal amount
 
 ) {}

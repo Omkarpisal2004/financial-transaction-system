@@ -6,6 +6,7 @@ import com.financialtransaction.account.entity.AccountType;
 import com.financialtransaction.account.entity.Currency;
 import com.financialtransaction.account.repository.AccountRepository;
 import com.financialtransaction.ledger.repository.LedgerEntryRepository;
+import com.financialtransaction.outbox.repository.OutboxEventRepository;
 import com.financialtransaction.transfer.dto.TransferRequest;
 import com.financialtransaction.transfer.entity.TransferStatus;
 import com.financialtransaction.transfer.repository.TransferRepository;
@@ -28,6 +29,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.UUID;
@@ -35,11 +37,14 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest
+@ActiveProfiles("test")
 class TransferRollbackTest {
 
     private static final String TRIGGER_NAME =
             "test_fail_credit_ledger_insert";
 
+    @Autowired
+    private OutboxEventRepository outboxEventRepository;
     @Autowired
     private TransferService transferService;
 
@@ -70,6 +75,7 @@ class TransferRollbackTest {
     private long initialTransferCount;
     private long initialLedgerCount;
     private long initialFailedTransferCount;
+    private long initialOutboxCount;
 
     private String email;
 
@@ -122,6 +128,7 @@ class TransferRollbackTest {
 
         initialTransferCount = transferRepository.count();
         initialLedgerCount = ledgerEntryRepository.count();
+        initialOutboxCount = outboxEventRepository.count();
 
         initialFailedTransferCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM transfers WHERE status = ?",
@@ -226,6 +233,11 @@ class TransferRollbackTest {
                 initialLedgerCount,
                 ledgerEntryRepository.count(),
                 "Ledger entries must be rolled back"
+        );
+        assertEquals(
+                initialOutboxCount,
+                outboxEventRepository.count(),
+                "Outbox event must not persist when transfer processing rolls back"
         );
     }
 

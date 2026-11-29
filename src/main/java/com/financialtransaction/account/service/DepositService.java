@@ -5,10 +5,13 @@ import com.financialtransaction.account.dto.DepositResponse;
 import com.financialtransaction.account.entity.Account;
 import com.financialtransaction.account.entity.AccountStatus;
 import com.financialtransaction.account.repository.AccountRepository;
-import com.financialtransaction.audit.service.AuditService;
+import com.financialtransaction.audit.entity.AuditAction;
+import com.financialtransaction.audit.entity.AuditResult;
 import com.financialtransaction.ledger.entity.EntryType;
 import com.financialtransaction.ledger.entity.LedgerEntry;
 import com.financialtransaction.ledger.repository.LedgerEntryRepository;
+import com.financialtransaction.outbox.entity.OutboxEvent;
+import com.financialtransaction.outbox.repository.OutboxEventRepository;
 import com.financialtransaction.security.userdetails.UserPrincipal;
 
 import org.springframework.security.access.AccessDeniedException;
@@ -17,6 +20,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+
+
 import java.math.BigDecimal;
 
 @Service
@@ -24,16 +29,16 @@ public class DepositService {
 
     private final AccountRepository accountRepository;
     private final LedgerEntryRepository ledgerEntryRepository;
-    private final AuditService auditService;
+    private final OutboxEventRepository outboxEventRepository;
 
     public DepositService(
             AccountRepository accountRepository,
             LedgerEntryRepository ledgerEntryRepository,
-            AuditService auditService
+            OutboxEventRepository outboxEventRepository
     ) {
         this.accountRepository = accountRepository;
         this.ledgerEntryRepository = ledgerEntryRepository;
-        this.auditService = auditService;
+        this.outboxEventRepository = outboxEventRepository;
     }
 
     @Transactional
@@ -52,9 +57,9 @@ public class DepositService {
             );
         }
 
-        if (amount.scale() > 0) {
+        if (amount.scale() > 2) {
             throw new IllegalArgumentException(
-                    "Deposit amount cannot have more than 4 decimal places"
+                    "Amount cannot have more than 2 decimal places"
             );
         }
 
@@ -104,25 +109,28 @@ public class DepositService {
         Account savedAccount = accountRepository.save(account);
 
         // 7. Create the credit ledger entry
-        LedgerEntry ledgerEntry = new LedgerEntry();
-
-        ledgerEntry.setAccount(savedAccount);
-        ledgerEntry.setTransfer(null);
-        ledgerEntry.setEntryType(EntryType.CREDIT);
-        ledgerEntry.setAmount(amount);
+        LedgerEntry ledgerEntry = new LedgerEntry(
+                null,
+                account,
+                EntryType.CREDIT,
+                amount
+        );
 
         ledgerEntryRepository.save(ledgerEntry);
 
         // 8. Record the audit event
-        auditService.log(
+        // Persist audit event in the same financial transaction.
+        OutboxEvent outboxEvent = new OutboxEvent(
                 currentUserId,
-                "DEPOSIT_COMPLETED",
+                AuditAction.DEPOSIT_COMPLETED,
                 null,
-                "SUCCESS",
+                AuditResult.SUCCESS,
                 "Deposited " + amount
-                        + " " + savedAccount.getCurrency()
+                        + " " + savedAccount.getCurrency().name()
                         + " into account ID " + savedAccount.getId()
         );
+
+        outboxEventRepository.save(outboxEvent);
 
         // 9. Return the deposit result
         return DepositResponse.from(savedAccount, amount);

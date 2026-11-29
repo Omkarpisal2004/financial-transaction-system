@@ -64,7 +64,10 @@ public class UserService {
                         new IllegalArgumentException("User not found: " + userId)
                 );
 
-        user.setStatus(request.status());
+        if (user.getStatus() != request.status()) {
+            user.setStatus(request.status());
+            user.setTokenVersion(user.getTokenVersion() + 1);
+        }
 
         User updatedUser = userRepository.save(user);
 
