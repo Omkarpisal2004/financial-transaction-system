@@ -1,878 +1,549 @@
 # Financial Transaction System
 
-A banking-focused REST API built with Java and Spring Boot, implementing secure account management, transactional fund transfers, idempotency, concurrency control, double-entry ledger entries, audit logging, and reconciliation.
+**A Spring Boot REST API for money transfers, built to explore idempotency, concurrency control, and failure handling.**
 
-The project focuses on backend engineering challenges involved in maintaining financial consistency under concurrent requests and partial failures.
+![Java 21](https://img.shields.io/badge/Java-21-orange)
+![Spring Boot 4.1.1](https://img.shields.io/badge/Spring%20Boot-4.1.1-6DB33F)
+![MySQL 8](https://img.shields.io/badge/MySQL-8-4479A1)
+![License: MIT](https://img.shields.io/badge/License-MIT-blue)
 
-> **Project scope:** This is an interview-focused, production-like engineering demonstration. It is not an independently audited, certified, or production banking system.
+[Live API docs](https://financial-transaction-system.onrender.com/swagger-ui/index.html) ·
+[Quick start](#quick-start) ·
+[Architecture](#architecture) ·
+[Failure testing](FAILURE_SCENARIOS.md)
 
-## Table of Contents
+Users register, open accounts, deposit funds, and transfer money. The project focuses on the backend problems behind those operations and is intended for engineers and reviewers interested in transactional system design.
 
-- [Overview](#overview)
-- [Technology Stack](#technology-stack)
-- [Architecture](#architecture)
-- [Core Features](#core-features)
-- [Transfer Lifecycle](#transfer-lifecycle)
-- [Idempotency](#idempotency)
-- [Concurrency Control](#concurrency-control)
-- [Double-Entry Ledger](#double-entry-ledger)
-- [Transactional Outbox](#transactional-outbox)
-- [Audit Logging](#audit-logging)
-- [Reconciliation](#reconciliation)
-- [Security](#security)
-- [Rate Limiting](#rate-limiting)
-- [Monitoring](#monitoring)
-- [API Reference](#api-reference)
-- [Project Structure](#project-structure)
-- [Local Setup](#local-setup)
-- [Configuration](#configuration)
-- [Running Tests](#running-tests)
-- [Docker](#docker)
-- [Known Limitations](#known-limitations)
-- [Future Improvements](#future-improvements)
-
-## Overview
-
-The Financial Transaction System provides REST APIs for users to register, authenticate, create accounts, deposit funds, and transfer money between accounts.
-
-The main engineering focus is the transfer workflow.
-
-A transfer is not implemented as a simple balance update. It uses independently persisted idempotency and transfer records, an atomic financial-processing transaction, pessimistic database locking, double-entry ledger entries, and a transactional outbox event.
-
-### Engineering Objectives
-
-- Maintain consistency between account balances and transfer records.
-- Prevent duplicate financial execution during request retries.
-- Handle concurrent transfers safely.
-- Reduce deadlock risk through consistent account lock ordering.
-- Record financial movements using debit and credit ledger entries.
-- Persist completion events atomically with financial changes.
-- Enforce authentication, authorization, and account ownership.
-- Detect discrepancies through reconciliation.
-
-## Technology Stack
-
-| Category | Technology |
+| Problem | Approach |
 |---|---|
-| Language | Java 21 |
-| Framework | Spring Boot 4.1.1 |
-| Build Tool | Maven |
-| Database | MySQL |
-| Persistence | Spring Data JPA, Hibernate |
-| Database Migrations | Flyway |
-| Security | Spring Security |
-| Authentication | JWT |
-| Password Hashing | BCrypt |
-| JWT Library | JJWT 0.12.6 |
-| Rate Limiting | Bucket4j 8.10.1 |
-| API Documentation | Springdoc OpenAPI |
-| Monitoring | Spring Boot Actuator, Micrometer |
-| Metrics | Prometheus |
-| Dashboards | Grafana |
-| Containerization | Docker, Docker Compose |
+| A client retries a transfer | `Idempotency-Key` header with a SHA-256 request hash |
+| Concurrent transfers touch the same account | Pessimistic row locks in ascending account ID order, plus a version column on accounts |
+| A failure occurs halfway through a transfer | Balances, transfer status, ledger entries, and outbox event commit or roll back together |
+| An audit event must not be lost after a successful transfer | Database-backed transactional outbox with retries |
+| Balances and history drift apart | On-demand reconciliation of transfers, ledger entries, and balances |
+
+> [!IMPORTANT]
+> This is a portfolio project, not a banking platform. It has not had a security or compliance audit and offers no availability guarantee. Do not submit real or sensitive data.
+
+## Contents
+
+- [Live demo](#live-demo)
+- [Architecture](#architecture)
+- [How a transfer works](#how-a-transfer-works)
+- [Tech stack](#tech-stack)
+- [Quick start](#quick-start)
+- [Usage](#usage)
+- [Configuration](#configuration)
+- [API reference](#api-reference)
+- [Design notes](#design-notes)
+- [Testing](#testing)
+- [Docker and monitoring](#docker-and-monitoring)
+- [Deployment](#deployment)
+- [Project structure](#project-structure)
+- [Limitations and roadmap](#limitations-and-roadmap)
+- [Contributing](#contributing)
+- [License](#license)
+
+## Live demo
+
+| Resource | URL |
+|---|---|
+| Swagger UI | https://financial-transaction-system.onrender.com/swagger-ui/index.html |
+| Health check | https://financial-transaction-system.onrender.com/actuator/health |
+
+The API runs on a Render free-tier instance with an Aiven MySQL database, so the first request after a period of inactivity can be slow.
+
+<!-- TODO: Add a screenshot or short GIF here, for example docs/images/swagger-transfer.png -->
 
 ## Architecture
 
-The application follows a feature-based package structure. Controllers handle HTTP requests, services coordinate business operations, repositories interact with the database, and entities represent persisted domain data.
+A single Spring Boot application, organized by feature, backed by MySQL.
 
 ```mermaid
 flowchart TD
-    Client[Client]
-    Security[Spring Security]
-    Controllers[REST Controllers]
+    Client[REST client] --> Security[Rate limit and JWT filters]
+    Security --> API[REST controllers]
+    API --> Services[Business services]
+    Services --> DB[("MySQL<br/>accounts, transfers, ledger,<br/>idempotency, outbox, audit")]
+    Worker[Outbox scheduler] -->|polls pending events| DB
+    Worker -->|writes audit logs| DB
+    Recovery[Reconciliation recovery scheduler] -->|fails stale runs| DB
+    Prometheus[Prometheus] -->|scrapes /actuator/prometheus| API
+    Grafana[Grafana] -->|queries| Prometheus
+```
 
-    subgraph Application["Spring Boot Application"]
-        Users[User and Authentication]
-        Accounts[Account Management]
-        Transfers[Transfer Processing]
-        Idempotency[Idempotency]
-        Ledger[Ledger]
-        Audit[Audit Logging]
-        Outbox[Transactional Outbox]
-        Reconciliation[Reconciliation]
+## How a transfer works
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant S as TransferService
+    participant DB as MySQL
+
+    C->>S: POST /transfers with Idempotency-Key
+    S->>DB: Look up key
+    alt Key completed with the same payload
+        S-->>C: Stored response (no second transfer)
+    else New key
+        S->>DB: Save idempotency record IN_PROGRESS (own transaction)
+        S->>DB: Save transfer PENDING (own transaction)
+        rect rgba(128, 128, 128, 0.15)
+            Note over S,DB: One atomic transaction
+            S->>DB: Lock transfer, then accounts by ascending ID
+            S->>DB: Validate, debit source, credit destination
+            S->>DB: Mark SUCCESS, write DEBIT and CREDIT entries
+            S->>DB: Write outbox event
+        end
+        S->>DB: Mark idempotency record COMPLETED (own transaction)
+        S-->>C: 201 Created
     end
-
-    Database[(MySQL)]
-    Monitoring[Actuator and Micrometer]
-    Prometheus[Prometheus]
-    Grafana[Grafana]
-
-    Client --> Security
-    Security --> Controllers
-    Controllers --> Users
-    Controllers --> Accounts
-    Controllers --> Transfers
-
-    Transfers --> Idempotency
-    Transfers --> Ledger
-    Transfers --> Outbox
-    Transfers --> Audit
-
-    Users --> Database
-    Accounts --> Database
-    Transfers --> Database
-    Idempotency --> Database
-    Ledger --> Database
-    Outbox --> Database
-    Audit --> Database
-    Reconciliation --> Database
-
-    Monitoring --> Prometheus
-    Prometheus --> Grafana
 ```
 
-## Core Features
+If processing fails, the atomic transaction rolls back. The service then marks the transfer `FAILED`, marks the idempotency record `FAILED`, and writes a failure audit log. If the final state cannot be confirmed, the record stays `IN_PROGRESS` so a retry can recover it.
 
-### User and Account Management
+## Tech stack
 
-- User registration and authentication.
-- BCrypt password hashing.
-- JWT-based authentication.
-- Savings and current account types.
-- Account ownership validation.
-- Account status management.
-- INR-denominated account operations.
-
-### Deposits
-
-- Deposit validation.
-- Account balance updates.
-- Corresponding CREDIT ledger entry.
-- Transactional persistence.
-
-### Fund Transfers
-
-- Source and destination account validation.
-- Same-account transfer prevention.
-- Positive amount and supported precision validation.
-- Account ownership verification.
-- Account status and currency checks.
-- Insufficient balance validation.
-- Idempotent request processing.
-- Concurrent transfer protection.
-- Double-entry ledger recording.
-
-## Transfer Lifecycle
-
-The transfer workflow is divided into independently persisted stages and an atomic financial-processing stage.
-
-### High-Level Flow
-
-```mermaid
-flowchart TD
-    A[Receive Transfer Request] --> B[Authenticate User]
-    B --> C[Check Idempotency Key]
-    C --> D[Persist IN_PROGRESS]
-    D --> E[Create PENDING Transfer]
-    E --> F[Process Financial Transaction]
-
-    F --> G{Processing Successful?}
-
-    G -->|Yes| H[Update Account Balances]
-    H --> I[Mark Transfer SUCCESS]
-    I --> J[Create Debit and Credit Entries]
-    J --> K[Persist Outbox Event]
-    K --> L[Commit Financial Transaction]
-    L --> M[Mark Idempotency COMPLETED]
-    M --> N[Return Response]
-
-    G -->|No| O[Rollback Financial Transaction]
-    O --> P[Attempt PENDING to FAILED]
-    P --> Q[Update Idempotency Status When Appropriate]
-    Q --> R[Return Error]
-```
-
-### Detailed Processing Stages
-
-**Stage 1 — Idempotency Initialization**
-
-- The authenticated user ID is obtained.
-- The request payload is serialized.
-- A SHA-256 request hash is calculated.
-- The idempotency key is checked.
-- A new `IN_PROGRESS` record is persisted using `REQUIRES_NEW`.
-
-**Stage 2 — Transfer Initiation**
-
-- A unique transaction ID is generated.
-- Source and destination accounts are loaded.
-- A `PENDING` transfer record is created.
-- The record is persisted independently using `REQUIRES_NEW`.
-- Existing transfers with the same transaction ID are validated and reused rather than inserted again.
-
-**Stage 3 — Atomic Financial Processing**
-
-`TransferProcessingService.processTransfer()` executes within a transactional boundary.
-
-It performs:
-
-1. Locks the transfer row.
-2. Verifies that the transfer is `PENDING`.
-3. Validates the request against the persisted transfer.
-4. Acquires both account locks in ascending account ID order.
-5. Validates account ownership, status, currency, and available balance.
-6. Debits the source account.
-7. Credits the destination account.
-8. Marks the transfer `SUCCESS`.
-9. Creates the DEBIT and CREDIT ledger entries.
-10. Persists a `TRANSFER_COMPLETED` outbox event.
-
-These operations commit or roll back together.
-
-**Stage 4 — Idempotency Completion**
-
-After successful financial processing:
-
-- The response is serialized.
-- The idempotency record is updated to `COMPLETED`.
-- The response is stored for subsequent retries.
-- The stored response can be returned without executing the financial transfer again.
-
-Idempotency completion uses an independent transaction.
-
-**Failure Handling**
-
-If financial processing fails:
-
-1. The financial transaction rolls back.
-2. `TransferFailureService` attempts to transition the transfer from `PENDING` to `FAILED`.
-3. The failure reason is persisted separately.
-4. The idempotency record is marked `FAILED` when the failure transition is confirmed.
-5. If the committed transfer state is uncertain, the idempotency record is kept `IN_PROGRESS` for recovery rather than blindly marked failed.
-
-The failure transition cannot overwrite a transfer that is already `SUCCESS` or `FAILED`.
-
-## Idempotency
-
-The transfer API requires an `Idempotency-Key` header.
-
-The implementation uses persistent database records to coordinate retries and prevent duplicate execution.
-
-### Request Validation
-
-Each request is serialized and hashed using SHA-256.
-
-The system compares the incoming request hash with the hash stored against the idempotency key.
-
-| Scenario | Behavior |
+| Area | Technology |
 |---|---|
-| New key | Create an `IN_PROGRESS` record |
-| Same key, same payload, completed request | Return stored response |
-| Same key, different payload | Reject conflicting request |
-| Same key, different user | Reject through ownership validation |
-| Existing `IN_PROGRESS` request | Attempt recovery |
-| Existing `FAILED` request | Reject previous failed request |
-
-### Idempotency State Transitions
-
-```mermaid
-stateDiagram-v2
-    [*] --> IN_PROGRESS
-    IN_PROGRESS --> COMPLETED
-    IN_PROGRESS --> FAILED
-```
-
-### Persistence and Concurrency
-
-The idempotency service uses:
-
-- A unique idempotency key constraint.
-- SHA-256 request hashing.
-- Independently committed state updates using `REQUIRES_NEW`.
-- Pessimistic locking when updating an existing record.
-- User ownership verification before returning or updating records.
-
-### Recovery Behavior
-
-For an existing `IN_PROGRESS` record:
-
-- If its transfer is missing, the application attempts to create the corresponding `PENDING` transfer.
-- If the transfer is `PENDING`, financial processing is attempted again.
-- If the transfer is already `SUCCESS`, the response is reconstructed and idempotency completion is attempted.
-- If the transfer is `FAILED`, the idempotency record is synchronized to `FAILED` and the request is rejected.
-
-This recovery logic helps handle interruptions between independently persisted stages.
-
-## Concurrency Control
-
-Concurrent transfers can otherwise cause lost updates, overspending, or database deadlocks.
-
-The application uses pessimistic write locking for transfer and account records.
-
-### Transfer Locking
-
-The existing transfer row is acquired using a pessimistic write-locking repository query before processing.
-
-Only `PENDING` transfers can enter financial processing.
-
-### Account Locking
-
-Both accounts are locked in ascending account ID order.
-
-For example:
-
-```text
-Transfer A → B:
-    Lock A
-    Lock B
-
-Transfer B → A:
-    Lock A
-    Lock B
-```
-
-Consistent lock ordering reduces circular lock acquisition and the risk of deadlocks during opposite-direction transfers.
-
-### Financial Consistency
-
-Account balance updates, transfer status, ledger entries, and the completion outbox event are committed in one transaction.
-
-If any operation fails, the financial transaction rolls back.
-
-## Double-Entry Ledger
-
-The system records financial movements using debit and credit ledger entries.
-
-For a successful transfer of ₹1,000:
-
-| Account | Entry Type | Amount |
-|---|---|---:|
-| Source Account | DEBIT | ₹1,000 |
-| Destination Account | CREDIT | ₹1,000 |
-
-Both entries are created within the same financial transaction as the account balance updates.
-
-### Ledger Balance Calculation
-
-```sql
-SELECT
-    account_id,
-    SUM(
-        CASE
-            WHEN entry_type = 'CREDIT' THEN amount
-            WHEN entry_type = 'DEBIT' THEN -amount
-            ELSE 0
-        END
-    ) AS ledger_balance
-FROM ledger_entries
-GROUP BY account_id;
-```
-
-The ledger-derived balance can be compared with the stored account balance during reconciliation.
-
-## Transactional Outbox
-
-The application uses a database-backed transactional outbox.
-
-When a transfer succeeds, a `TRANSFER_COMPLETED` event is persisted in the same transaction as:
-
-- Source account debit.
-- Destination account credit.
-- Transfer status update.
-- Debit ledger entry.
-- Credit ledger entry.
-
-This prevents the application from committing the financial changes without also persisting the corresponding outbox event.
-
-### Outbox Processing
-
-The outbox scheduler processes pending events from the database.
-
-The implementation includes:
-
-- Scheduled event processing.
-- Pessimistic locking during event processing.
-- Processing status management.
-- Retry handling.
-- Backoff intervals.
-- Failed-event state after repeated attempts.
-
-The current implementation uses database-backed processing rather than an external message broker.
-
-## Audit Logging
-
-The application records important operations through audit logs.
-
-Transfer completion also has an after-commit audit listener.
-
-The audit service uses an independent transaction so audit persistence is separated from the original business transaction.
-
-Transfer failure handling also attempts to persist a failure audit record.
-
-## Reconciliation
-
-The reconciliation module compares transfer records, ledger entries, and account balances to identify inconsistencies.
-
-The checks include:
-
-- Successful transfers with the expected debit and credit entries.
-- Non-successful transfers with unexpected ledger entries.
-- Ledger entries referencing unknown transfers.
-- Stored account balances versus ledger-derived balances.
-
-Reconciliation reports discrepancies for investigation.
-
-**Reconciliation does not automatically repair account balances or ledger records.**
-
-The module also includes reconciliation run persistence, exception records, and stale-run recovery mechanisms.
-
-## Security
-
-The application uses Spring Security with stateless JWT authentication.
-
-### Authentication
-
-- JWT-based authentication.
-- BCrypt password hashing.
-- Stateless session management.
-- Custom JWT authentication filter.
-
-### Authorization
-
-- Public user registration and login.
-- Authenticated access to protected account and transfer operations.
-- Account ownership checks.
-- Transfer participant checks.
-- ADMIN-only administrative endpoints.
-
-### Transfer Access
-
-A transfer can be viewed by:
-
-- Its source account owner.
-- Its destination account owner.
-- An ADMIN user.
-
-Other authenticated users are denied access.
-
-### API Documentation Security
-
-Swagger/OpenAPI annotations describe the authentication requirements for API documentation.
-
-Runtime authorization is enforced separately by Spring Security.
-
-## Rate Limiting
-
-Bucket4j is used to limit incoming requests.
-
-Current configuration:
-
-- 10 requests per minute per IP address.
-- In-memory bucket storage.
-
-This is a local, application-instance-level implementation, not a distributed rate limiter.
-
-## Monitoring
-
-The application integrates:
-
-- Spring Boot Actuator.
-- Micrometer metrics.
-- Prometheus.
-- Grafana.
-
-### Exposed Actuator Endpoints
-
-| Endpoint | Access |
-|---|---|
-| `/actuator/health` | Public |
-| `/actuator/info` | ADMIN |
-| `/actuator/metrics` | ADMIN |
-| `/actuator/prometheus` | ADMIN |
-
-### Transfer Metrics
-
-The transfer service records:
-
-- `transfers.success`
-- `transfers.failure`
-- `transfers.processing.duration`
-
-### Local Monitoring Architecture
-
-```mermaid
-flowchart TD
-    App[Spring Boot Application]
-    Actuator[Actuator and Micrometer]
-    Prometheus[Prometheus]
-    Grafana[Grafana Dashboard]
-
-    App --> Actuator
-    Actuator --> Prometheus
-    Prometheus --> Grafana
-```
-
-Prometheus scrapes the application's `/actuator/prometheus` endpoint at a configured interval.
-
-Grafana provides dashboards for monitoring application and JVM metrics.
-
-## API Reference
-
-Base URL for local development:
-
-```text
-http://localhost:8080
-```
-
-### User and Authentication APIs
-
-| Method | Endpoint | Description |
-|---|---|---|
-| POST | `/users` | Register a user |
-| GET | `/users/{id}` | Retrieve user details |
-| POST | `/auth/login` | Authenticate and obtain JWT |
-| PATCH | `/admin/users/{id}/status` | Update user status |
-
-### Account APIs
-
-| Method | Endpoint | Description |
-|---|---|---|
-| POST | `/accounts` | Create an account |
-| GET | `/accounts/{id}` | Retrieve account details |
-| GET | `/accounts/{id}/balance` | Retrieve account balance |
-| GET | `/accounts/{id}/transactions` | Retrieve paginated transaction history |
-| POST | `/accounts/{accountId}/deposit` | Deposit funds |
-
-### Transfer APIs
-
-| Method | Endpoint | Description |
-|---|---|---|
-| POST | `/transfers` | Initiate a transfer |
-| GET | `/transfers/{transactionId}` | Retrieve transfer details |
-
-### Reconciliation API
-
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/admin/reconciliation/transfers` | Retrieve transfer reconciliation information |
-
-### Transfer Request
-
-`POST /transfers`
-
-Required header:
-
-```http
-Idempotency-Key: unique-request-key
-Authorization: Bearer <JWT>
-Content-Type: application/json
-```
-
-Request body:
-
-```json
-{
-  "fromAccountId": 1,
-  "toAccountId": 2,
-  "amount": 1000.00
-}
-```
-
-### Transaction History Filtering
-
-The account transaction history endpoint supports:
-
-| Parameter | Description |
-|---|---|
-| `page` | Page number |
-| `size` | Page size |
-| `sortBy` | Sorting field |
-| `direction` | Sort direction |
-| `entryType` | Filter by ledger entry type |
-| `startDate` | Start date filter |
-| `endDate` | End date filter |
-
-### Swagger UI
-
-After starting the application:
-
-```text
-http://localhost:8080/swagger-ui/index.html
-```
-
-OpenAPI specification:
-
-```text
-http://localhost:8080/v3/api-docs
-```
-
-To test authenticated endpoints:
-
-1. Register a user.
-2. Authenticate through `/auth/login`.
-3. Copy the JWT from the login response.
-4. Select **Authorize** in Swagger UI.
-5. Enter the bearer token.
-6. Execute the protected endpoints.
-
-## Project Structure
-
-The application uses feature-based packages.
-
-```text
-src/
-├── main/
-│   ├── java/com/financialtransaction/
-│   │   ├── account/
-│   │   │   ├── controller/
-│   │   │   ├── dto/
-│   │   │   ├── entity/
-│   │   │   ├── repository/
-│   │   │   └── service/
-│   │   ├── audit/
-│   │   │   ├── entity/
-│   │   │   ├── repository/
-│   │   │   └── service/
-│   │   ├── auth/
-│   │   │   ├── controller/
-│   │   │   ├── dto/
-│   │   │   └── service/
-│   │   ├── config/
-│   │   ├── exception/
-│   │   ├── idempotency/
-│   │   │   ├── entity/
-│   │   │   ├── repository/
-│   │   │   ├── service/
-│   │   │   └── util/
-│   │   ├── ledger/
-│   │   │   ├── dto/
-│   │   │   ├── entity/
-│   │   │   ├── repository/
-│   │   │   └── specification/
-│   │   ├── outbox/
-│   │   │   ├── entity/
-│   │   │   ├── repository/
-│   │   │   └── service/
-│   │   ├── reconciliation/
-│   │   │   ├── controller/
-│   │   │   ├── dto/
-│   │   │   ├── entity/
-│   │   │   ├── repository/
-│   │   │   └── service/
-│   │   ├── security/
-│   │   │   ├── filter/
-│   │   │   ├── jwt/
-│   │   │   └── userdetails/
-│   │   ├── transfer/
-│   │   │   ├── controller/
-│   │   │   ├── dto/
-│   │   │   ├── entity/
-│   │   │   ├── repository/
-│   │   │   └── service/
-│   │   └── user/
-│   │       ├── controller/
-│   │       ├── dto/
-│   │       ├── entity/
-│   │       ├── repository/
-│   │       └── service/
-│   └── resources/
-│       ├── application.properties
-│       ├── application-dev.properties
-│       ├── application-prod.properties
-│       ├── application-test.properties
-│       └── db/migration/
-└── test/
-    └── java/com/financialtransaction/
-```
-
-## Local Setup
+| Language and framework | Java 21, Spring Boot 4.1.1, Spring MVC |
+| Persistence | Spring Data JPA, Hibernate, MySQL 8, Flyway |
+| Security | Spring Security, JJWT 0.12.6, BCrypt, Bucket4j 8.10.1 |
+| API documentation | Springdoc OpenAPI 3.2.0, Swagger UI |
+| Observability | Actuator, Micrometer, Prometheus, Grafana |
+| Build and test | Maven, JUnit 5, Mockito, Spring Boot Test |
+| Packaging | Docker, Docker Compose |
+
+## Quick start
 
 ### Prerequisites
 
-- Java 21
-- Maven or the included Maven Wrapper
-- MySQL
+- JDK 21
+- MySQL 8, running on `localhost:3306`
 - Git
+- Internet access for the first build (the Maven Wrapper downloads Maven and dependencies)
 
-### 1. Clone the Repository
+### 1. Clone
 
 ```bash
 git clone https://github.com/Omkarpisal2004/financial-transaction-system.git
 cd financial-transaction-system
 ```
 
-### 2. Create the Database
-
-Create a local MySQL database:
+### 2. Create the database
 
 ```sql
 CREATE DATABASE financial_transaction_db;
 ```
 
-Flyway manages schema migrations when the application starts.
+Start with an empty database. Flyway creates the tables on first startup.
 
-### 3. Configure Environment Variables
+### 3. Set environment variables
 
-Set the required database password and JWT secret.
+`JWT_SECRET` must be **at least 32 bytes**, otherwise the application will not start.
 
-Windows PowerShell:
+**Linux / macOS**
 
-```powershell
-$env:DB_PASSWORD="your_database_password"
-$env:JWT_SECRET="your_secure_jwt_secret"
+```bash
+export DB_PASSWORD="<your-mysql-password>"
+export JWT_SECRET="$(openssl rand -base64 48)"
 ```
 
-The development profile uses the local MySQL connection configured in `application-dev.properties`.
+**Windows PowerShell**
 
-### 4. Run the Application
+```powershell
+$env:DB_PASSWORD="<your-mysql-password>"
+$env:JWT_SECRET="<random-string-of-at-least-32-characters>"
+```
 
-Windows:
+The default `dev` profile connects as `root`. To use another MySQL user, also set `SPRING_DATASOURCE_USERNAME`.
+
+### 4. Run
+
+**Linux / macOS**
+
+```bash
+sh mvnw spring-boot:run
+```
+
+**Windows PowerShell**
 
 ```powershell
 .\mvnw.cmd spring-boot:run
 ```
 
-Linux/macOS:
+### 5. Verify
+
+| Check | URL |
+|---|---|
+| Health | http://localhost:8080/actuator/health |
+| Swagger UI | http://localhost:8080/swagger-ui/index.html |
+| OpenAPI JSON | http://localhost:8080/v3/api-docs |
+
+## Usage
+
+This walkthrough uses `curl` in a Bash shell. On Windows, use Git Bash or Swagger UI.
+
+> [!NOTE]
+> The API allows **10 requests per minute per client address**, including health checks. Swagger UI and OpenAPI routes are exempt. If you receive `429 Too Many Requests`, wait one minute.
+
+**1. Register and log in**
 
 ```bash
-./mvnw spring-boot:run
+BASE=http://localhost:8080
+
+curl -X POST "$BASE/users" -H "Content-Type: application/json" \
+  -d '{"name":"Example User","email":"user@example.com","password":"change-me-123"}'
+
+curl -X POST "$BASE/auth/login" -H "Content-Type: application/json" \
+  -d '{"email":"user@example.com","password":"change-me-123"}'
 ```
 
-### 5. Verify Application Health
+Copy `token` from the login response. Tokens expire after one hour.
 
-```text
-http://localhost:8080/actuator/health
+```bash
+TOKEN="<paste-token>"
 ```
 
-Swagger UI:
+**2. Create two accounts** (run twice, and note each `id`)
 
-```text
-http://localhost:8080/swagger-ui/index.html
+```bash
+curl -X POST "$BASE/accounts" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"accountType":"SAVINGS"}'
+```
+
+```bash
+FROM_ID=<first-account-id>
+TO_ID=<second-account-id>
+```
+
+**3. Deposit**
+
+```bash
+curl -X POST "$BASE/accounts/$FROM_ID/deposit" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"amount":500.00}'
+```
+
+**4. Transfer, then retry**
+
+Run this command twice. The second call returns the stored result without moving money again.
+
+```bash
+curl -X POST "$BASE/transfers" -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: demo-transfer-001" -H "Content-Type: application/json" \
+  -d "{\"fromAccountId\":$FROM_ID,\"toAccountId\":$TO_ID,\"amount\":200.00}"
+```
+
+Response shape:
+
+```json
+{
+  "transactionId": "<uuid>",
+  "fromAccountId": 1,
+  "toAccountId": 2,
+  "amount": 200.00,
+  "status": "SUCCESS"
+}
+```
+
+Idempotency keys are unique across all users, so choose a new value (such as a UUID) for each new transfer.
+
+**5. Inspect the ledger**
+
+```bash
+curl "$BASE/accounts/$FROM_ID/transactions" -H "Authorization: Bearer $TOKEN"
 ```
 
 ## Configuration
 
-Configuration is separated by application profile.
+### Environment variables
 
-| File | Purpose |
+| Variable | Profile | Required | Description |
+|---|---|---|---|
+| `JWT_SECRET` | all | Yes | HMAC signing key, at least 32 bytes |
+| `DB_PASSWORD` | all | Yes | Database password |
+| `DB_URL` | `prod` | Yes | JDBC URL |
+| `DB_USERNAME` | `prod` | Yes | Database user |
+| `SPRING_PROFILES_ACTIVE` | all | No | Defaults to `dev` |
+| `PORT` | all | No | Defaults to `8080` |
+
+### Profiles
+
+| Profile | Intended use | Behavior |
+|---|---|---|
+| `dev` | Local development | Verbose SQL and security logging; `/actuator/prometheus` is **public** |
+| `test` | Automated tests | Uses `financial_transaction_test_db` |
+| `prod` | Hosted deployment | External database settings; reduced logging; Prometheus endpoint requires `ADMIN` |
+
+> [!WARNING]
+> Never expose the `dev` profile publicly. It logs SQL parameter values and leaves the Prometheus endpoint open.
+
+### Application properties
+
+| Property | Default | Description |
+|---|---|---|
+| `jwt.expiration` | `3600000` | Token lifetime in milliseconds |
+| `outbox.processing.interval-ms` | `30000` | Delay between outbox polls |
+| `reconciliation.recovery.interval-ms` | `60000` | Delay between recovery checks |
+| `reconciliation.recovery.stale-after-minutes` | `15` | Age at which an unfinished run is marked `FAILED` |
+
+### Database migrations
+
+Versioned SQL lives in `src/main/resources/db/migration/`. Hibernate runs with `ddl-auto=validate`, so it checks the schema and never changes it.
+
+The `prod` profile enables `baseline-on-migrate` at version 1 for existing databases that have no Flyway history. Back up the database and review its schema before the first such deployment.
+
+## API reference
+
+Swagger UI shows the request and response schemas.
+
+| Method | Endpoint | Purpose | Access |
+|---|---|---|---|
+| `POST` | `/users` | Register | Public |
+| `POST` | `/auth/login` | Obtain a JWT | Public |
+| `GET` | `/users/{id}` | User profile | Self or `ADMIN` |
+| `POST` | `/accounts` | Create a `SAVINGS` or `CURRENT` account (INR) | Authenticated |
+| `GET` | `/accounts/{id}` | Account details | Owner or `ADMIN` |
+| `GET` | `/accounts/{id}/balance` | Balance | Owner or `ADMIN` |
+| `GET` | `/accounts/{id}/transactions` | Ledger history | Owner or `ADMIN` |
+| `POST` | `/accounts/{accountId}/deposit` | Simulated deposit | Owner |
+| `POST` | `/transfers` | Transfer funds (needs `Idempotency-Key`) | Owner of source account |
+| `GET` | `/transfers/{transactionId}` | Transfer details | Either account owner or `ADMIN` |
+| `PATCH` | `/admin/users/{id}/status` | Set `ACTIVE` or `BLOCKED` | `ADMIN` |
+| `GET` | `/admin/reconciliation/transfers` | Run reconciliation and return a report | `ADMIN` |
+
+<details>
+<summary><strong>Transaction history parameters</strong></summary>
+
+| Parameter | Default | Description |
+|---|---|---|
+| `page` | `0` | Zero-based page number |
+| `size` | `10` | Page size |
+| `sortBy` | `createdAt` | Sort property |
+| `direction` | `desc` | `asc` or `desc` |
+| `entryType` | none | `CREDIT` or `DEBIT` |
+| `startDate` | none | ISO date-time, for example `2026-10-01T00:00:00` |
+| `endDate` | none | ISO date-time |
+
+</details>
+
+<details>
+<summary><strong>Common error responses</strong></summary>
+
+| Situation | Status |
 |---|---|
-| `application.properties` | Shared application configuration |
-| `application-dev.properties` | Local development configuration |
-| `application-prod.properties` | Production-profile configuration |
-| `application-test.properties` | Test configuration |
+| Validation failure, unknown account, or insufficient balance | `400` |
+| Missing or invalid `Idempotency-Key`, or key reused with a different payload | `400` |
+| Bad credentials, or missing or invalid token | `401` |
+| Resource or idempotency key belongs to another user | `403` |
+| Email already registered | `409` |
+| Rate limit exceeded | `429` |
+| Retry with the key of a failed transfer | `500` (known issue) |
+| Deposit to an inactive account, or unknown `sortBy` property | `500` (known issue) |
+| Registration without an `email` field | `500` (known issue) |
 
-### Environment Variables
+</details>
 
-| Variable | Purpose |
+### Creating an administrator
+
+Registration always creates a `USER`. For local testing, promote a user directly in MySQL, then call the admin routes with that user's token:
+
+```sql
+UPDATE financial_transaction_db.users SET role = 'ADMIN' WHERE email = 'user@example.com';
+```
+
+## Design notes
+
+### Idempotency
+
+| Request | Behavior |
 |---|---|
-| `JWT_SECRET` | JWT signing secret |
-| `DB_PASSWORD` | Database password |
-| `DB_URL` | Production JDBC database URL |
-| `DB_USERNAME` | Production database username |
-| `PORT` | Application listening port |
+| New key | Creates an `IN_PROGRESS` record and processes the transfer |
+| Same key and payload, `COMPLETED` | Returns the stored response |
+| Same key and payload, `IN_PROGRESS` | Attempts recovery based on the transfer's state |
+| Same key and payload, `FAILED` | Rejected; send a new key to try again |
+| Same key, different payload | Rejected |
+| Same key, different user | Rejected |
 
-The application uses:
+Keys are limited to 100 characters.
 
-```properties
-spring.jpa.hibernate.ddl-auto=validate
+### Ledger
+
+A successful transfer writes one `DEBIT` on the source account and one matching `CREDIT` on the destination. A deposit writes a single `CREDIT`: the project does not model the offsetting cash or settlement account.
+
+```text
+Ledger balance = SUM(CREDIT amounts) - SUM(DEBIT amounts)
 ```
 
-Flyway is responsible for schema migrations. Hibernate validates the database schema rather than automatically modifying it.
+### Transactional outbox
 
-For a production-profile deployment, configure the external database variables and activate the `prod` profile.
+Successful transfers and deposits write an outbox event in the same transaction as the balance change. A scheduler reads up to 100 due events per poll, locks each one, writes an audit log, and marks it processed. Failures are retried after 1, 2, 4, and 8 minutes; the fifth failure marks the event `FAILED`. No external message broker is used.
 
-Do not commit real credentials or signing secrets to version control.
+### Reconciliation
 
-## Running Tests
+Each run checks that successful transfers have a correct debit and credit pair, that other transfers have no ledger entries, and that stored balances match ledger-derived balances. Runs and exceptions are persisted. Reconciliation **reports** discrepancies and never repairs them.
 
-Run the Maven test suite:
+### Security
+
+- Stateless JWT authentication with BCrypt password hashing.
+- Role checks and resource ownership checks.
+- Changing a user's status invalidates that user's existing tokens.
+- In-memory rate limiting (Bucket4j).
+
+### Failure testing and performance
+
+- [Failure scenarios](FAILURE_SCENARIOS.md): partial writes, lost updates, deadlocks, duplicate requests, and database outages.
+- [Performance notes](PERFORMANCE_NOTES.md): lock contention on a heavily used account.
+
+## Testing
+
+Tests include integration tests that need a real MySQL server and write data to it. **Use only disposable local databases.**
+
+1. Create both test databases:
+
+   ```sql
+   CREATE DATABASE financial_transaction_test_db;
+   CREATE DATABASE financial_transaction_flyway_check;
+   ```
+
+2. Set `DB_PASSWORD` and `JWT_SECRET` as in [Quick start](#3-set-environment-variables).
+3. Make sure `SPRING_DATASOURCE_URL` is **not** set, because it would redirect tests to that database.
+4. Run:
+
+   ```bash
+   sh mvnw test                 # Linux / macOS
+   ```
+
+   ```powershell
+   .\mvnw.cmd test              # Windows
+   ```
+
+Test classes select the `test` profile themselves where needed. Coverage areas include transfer and deposit rollback, concurrent transfers and deadlocks, same-key concurrency, ledger consistency, outbox retries, Flyway startup, reconciliation, and a basic load test.
+
+## Docker and monitoring
+
+Docker Compose starts the API (in the `dev` profile), Prometheus, and Grafana. **MySQL is not included**; the API connects to your host at `host.docker.internal:3306`.
+
+### Host setup
+
+- Create `financial_transaction_db`.
+- MySQL must accept connections from containers, both in its bind address and in the user's allowed host.
+- **Linux only:** add this `docker-compose.override.yml` so that the host name resolves:
+
+  ```yaml
+  services:
+    api:
+      extra_hosts:
+        - "host.docker.internal:host-gateway"
+  ```
+
+### Start
+
+With `DB_PASSWORD` and `JWT_SECRET` set:
 
 ```bash
-.\mvnw.cmd test
-```
-
-On Linux/macOS:
-
-```bash
-./mvnw test
-```
-
-The test suite contains coverage for areas including:
-
-- Transfer rollback.
-- Deposit rollback.
-- Concurrent transfers.
-- Opposite-direction transfer locking.
-- Same-idempotency-key concurrency.
-- Ledger consistency.
-- Outbox processing and retry behavior.
-- Reconciliation persistence and processing.
-- Flyway database initialization.
-
-Tests require a correctly configured MySQL test database and matching credentials.
-
-A successful Maven package build should not be interpreted as proof that every test passes. Test results should be evaluated from a fresh execution in the configured environment.
-
-## Docker
-
-The repository includes a multi-stage Dockerfile.
-
-It uses Java 21 for building and running the application.
-
-Build the image:
-
-```bash
-docker build -t financial-transaction-system .
-```
-
-Run the container with the required environment variables:
-
-```bash
-docker run -p 8080:8080 ^
-  -e PORT=8080 ^
-  -e JWT_SECRET=your_secure_jwt_secret ^
-  -e DB_URL=your_jdbc_database_url ^
-  -e DB_USERNAME=your_database_username ^
-  -e DB_PASSWORD=your_database_password ^
-  financial-transaction-system
-```
-
-The Docker build uses `-DskipTests`; tests are not executed during image creation.
-
-### Docker Compose — Local Monitoring
-
-The supplied `docker-compose.yml` starts Prometheus and Grafana.
-
-```bash
+docker build -t financial-transaction-api:1.0 .
 docker compose up -d
+docker compose logs --tail=100 api
 ```
 
-Services:
+Stop with `docker compose down`.
 
-| Service | Local URL |
+| Service | URL |
 |---|---|
-| Prometheus | `http://localhost:9090` |
-| Grafana | `http://localhost:3000` |
+| API | http://localhost:8080 |
+| Prometheus | http://localhost:9090 |
+| Grafana | http://localhost:3000 |
 
-The Compose file starts the monitoring services only. It does not start the Spring Boot application or MySQL.
+### Grafana
 
-The Prometheus configuration expects the application to be accessible through `host.docker.internal:8080`.
+Sign in with the image's default credentials (`admin` / `admin`), change the password, and add a Prometheus data source with the URL `http://prometheus:9090`. The repository does not yet ship a dashboard definition.
 
-## Known Limitations
+<!-- TODO: Export your dashboard JSON to monitoring/grafana/ and add a screenshot here. -->
 
-The project intentionally documents implementation boundaries rather than presenting every component as production-ready.
+### Metrics
 
-- Rate limiting currently uses in-memory storage and is not distributed across application instances.
-- The transactional outbox uses database-backed scheduling rather than an external message broker.
-- Reconciliation identifies discrepancies but does not automatically repair them.
-- The project has not undergone an independent banking security or compliance audit.
-- Docker Compose provides local monitoring infrastructure, not a complete production deployment.
-- Automated test execution depends on the configured MySQL environment.
-- No public production deployment or availability guarantee is claimed here.
+| Prometheus metric | Meaning |
+|---|---|
+| `transfers_success_total` | Successful transfers |
+| `transfers_failure_total` | Failed transfers |
+| `transfers_processing_duration_seconds` | Processing time (count, sum, max) |
 
-## Future Improvements
+Standard JVM, HTTP, and connection pool metrics are also available. In every profile `/actuator/health` is public and `/actuator/info` and `/actuator/metrics` require `ADMIN`. `/actuator/prometheus` requires `ADMIN` outside the `dev` profile, so a production scraper needs authentication.
 
-Potential engineering extensions include:
+## Deployment
 
-- Distributed rate limiting.
-- External message broker integration for event delivery.
-- Stronger outbox observability and operational tooling.
-- Expanded reconciliation testing and operational workflows.
-- Broader integration and failure-recovery testing.
-- Deployment automation and production infrastructure hardening.
+The Docker image builds the application with tests skipped, so run the tests first.
+
+```bash
+docker build -t financial-transaction-api:1.0 .
+
+docker run -p 8080:8080 \
+  -e SPRING_PROFILES_ACTIVE=prod \
+  -e DB_URL="jdbc:mysql://<host>:<port>/<database>?sslMode=REQUIRED" \
+  -e DB_USERNAME="<database-user>" \
+  -e DB_PASSWORD \
+  -e JWT_SECRET \
+  financial-transaction-api:1.0
+```
+
+For a hosted service such as Render, deploy from the `Dockerfile` and set the same variables in the platform's secret settings.
+
+## Project structure
+
+```text
+src/main/java/com/financialtransaction/
+├── account/          Accounts and deposits
+├── audit/            Audit logs
+├── auth/             Login
+├── config/           Security and OpenAPI configuration
+├── exception/        Error handling
+├── idempotency/      Idempotency records and request hashing
+├── ledger/           Ledger entries and queries
+├── outbox/           Outbox processing and scheduler
+├── reconciliation/   Reconciliation runs and recovery
+├── security/         JWT and rate limit filters
+├── transfer/         Transfer initiation, processing, failure handling
+└── user/             Registration and administration
+src/main/resources/   Profiles and Flyway migrations
+src/test/java/        Unit and integration tests
+monitoring/           Prometheus configuration
+```
+
+## Limitations and roadmap
+
+| Current limitation | Possible next step |
+|---|---|
+| Rate limit buckets are per instance; behind a reverse proxy, clients may share one bucket | Trusted forwarded headers and a distributed limiter |
+| Any user can deposit simulated funds into their own account | Restricted funding flow with a contra ledger account |
+| Heavily used accounts serialize on row locks | Measure, then evaluate retry, queuing, or account partitioning |
+| Reconciliation loads all records into memory and runs synchronously | Batched, scheduled reconciliation |
+| Saved reconciliation runs and exceptions have no read API | Endpoints to list and resolve exceptions |
+| Deposits have no idempotency key, so a retried deposit is applied twice | Require `Idempotency-Key` on deposits |
+| No API changes an account's status | Admin endpoint to block or close accounts |
+| Transaction history page size is not capped, and idempotency records never expire | Page size limit and a cleanup job |
+| Tests call services directly and do not cover the HTTP or security layers | API-level integration tests, including concurrency |
+| Failed outbox events need manual attention | Alerting and a replay tool |
+| Tests require a manually prepared MySQL server | Testcontainers and continuous integration |
+| No independent security review or production load test | Security hardening and benchmarking |
+
+## Contributing
+
+Issues and pull requests are welcome.
+
+1. Open an issue describing the bug or proposal.
+2. Create a branch from the default branch.
+3. Add or update tests, and run the test suite.
+4. Open a pull request that explains the change and how you verified it.
+
+Never commit credentials. Add schema changes as a new Flyway migration; do not edit an applied one.
+
+## License
+
+Released under the [MIT License](LICENSE).
 
 ## Author
 
-**Omkar Pisal**
+**Omkar Pisal**, Java backend developer
 
-Java Backend Developer | Spring Boot | REST APIs | MySQL | Backend Engineering
+[GitHub](https://github.com/Omkarpisal2004)
