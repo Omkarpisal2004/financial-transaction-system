@@ -1,0 +1,17 @@
+FROM eclipse-temurin:21-jdk AS build
+
+WORKDIR /app
+
+COPY NetworkTest.java .
+
+RUN javac --add-modules jdk.httpserver NetworkTest.java
+
+FROM eclipse-temurin:21-jre
+
+WORKDIR /app
+
+COPY --from=build /app/NetworkTest.class .
+
+EXPOSE 10000
+
+ENTRYPOINT ["java", "--add-modules", "jdk.httpserver", "NetworkTest"]
