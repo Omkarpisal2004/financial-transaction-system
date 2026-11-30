@@ -1,4 +1,8 @@
-import java.net.Socket;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.sql.SQLException;
 import java.net.InetSocketAddress;
 import com.sun.net.httpserver.HttpServer;
 
@@ -6,17 +10,44 @@ public class NetworkTest {
 
     public static void main(String[] args) throws Exception {
 
-        String host = "mysql-29298dc7-omkarpisal369-3d2a.b.aivencloud.com";
-        int port = 13775;
+        System.out.println("Starting MySQL JDBC connectivity test...");
 
-        System.out.println("Testing Aiven TCP connectivity...");
+        String url = System.getenv("DB_URL");
+        String username = System.getenv("DB_USERNAME");
+        String password = System.getenv("DB_PASSWORD");
 
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(host, port), 15000);
-            System.out.println("RESULT: TCP CONNECTION SUCCESSFUL");
+        try {
+            if (url == null || username == null || password == null) {
+                throw new IllegalStateException(
+                        "Required database environment variables are missing."
+                );
+            }
+
+            try (Connection connection =
+                         DriverManager.getConnection(url, username, password)) {
+
+                System.out.println("RESULT: MYSQL CONNECTION SUCCESSFUL");
+
+                try (Statement statement = connection.createStatement();
+                     ResultSet result = statement.executeQuery("SELECT 1")) {
+
+                    if (result.next()) {
+                        System.out.println(
+                                "SQL TEST SUCCESSFUL: " + result.getInt(1)
+                        );
+                    }
+                }
+            }
+
         } catch (Exception e) {
-            System.out.println("RESULT: TCP CONNECTION FAILED");
+            System.out.println("RESULT: MYSQL CONNECTION FAILED");
+            System.out.println("ERROR TYPE: " + e.getClass().getName());
             System.out.println("ERROR: " + e.getMessage());
+
+            if (e instanceof SQLException sqlException) {
+                System.out.println("SQL STATE: " + sqlException.getSQLState());
+                System.out.println("ERROR CODE: " + sqlException.getErrorCode());
+            }
         }
 
         int serverPort = Integer.parseInt(
@@ -28,13 +59,14 @@ public class NetworkTest {
         );
 
         server.createContext("/", exchange -> {
-            byte[] response = "Network diagnostic running".getBytes();
+            byte[] response = "MySQL diagnostic running".getBytes();
             exchange.sendResponseHeaders(200, response.length);
             exchange.getResponseBody().write(response);
             exchange.close();
         });
 
         server.start();
+
         System.out.println("HTTP server started on port " + serverPort);
     }
 }
