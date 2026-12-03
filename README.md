@@ -36,6 +36,7 @@ Users register, open accounts, deposit funds, and transfer money. The project fo
 - [Configuration](#configuration)
 - [API reference](#api-reference)
 - [Design notes](#design-notes)
+- [Failure testing and performance](#failure-testing-and-performance)
 - [Testing](#testing)
 - [Docker and monitoring](#docker-and-monitoring)
 - [Deployment](#deployment)
@@ -48,12 +49,10 @@ Users register, open accounts, deposit funds, and transfer money. The project fo
 
 | Resource | URL |
 |---|---|
-| Swagger UI | https://financial-transaction-system.onrender.com/swagger-ui/index.html |
-| Health check | https://financial-transaction-system.onrender.com/actuator/health |
+| Swagger UI | [Live API documentation](https://financial-transaction-system.onrender.com/swagger-ui/index.html) |
+| Health check | [API health](https://financial-transaction-system.onrender.com/actuator/health) |
 
 The API runs on a Render free-tier instance with an Aiven MySQL database, so the first request after a period of inactivity can be slow.
-
-<!-- TODO: Add a screenshot or short GIF here, for example docs/images/swagger-transfer.png -->
 
 ## Architecture
 
@@ -176,9 +175,9 @@ sh mvnw spring-boot:run
 
 | Check | URL |
 |---|---|
-| Health | http://localhost:8080/actuator/health |
-| Swagger UI | http://localhost:8080/swagger-ui/index.html |
-| OpenAPI JSON | http://localhost:8080/v3/api-docs |
+| Health | [http://localhost:8080/actuator/health](http://localhost:8080/actuator/health) |
+| Swagger UI | [http://localhost:8080/swagger-ui/index.html](http://localhost:8080/swagger-ui/index.html) |
+| OpenAPI JSON | [http://localhost:8080/v3/api-docs](http://localhost:8080/v3/api-docs) |
 
 ## Usage
 
@@ -349,7 +348,9 @@ Swagger UI shows the request and response schemas.
 Registration always creates a `USER`. For local testing, promote a user directly in MySQL, then call the admin routes with that user's token:
 
 ```sql
-UPDATE financial_transaction_db.users SET role = 'ADMIN' WHERE email = 'user@example.com';
+UPDATE financial_transaction_db.users
+SET role = 'ADMIN'
+WHERE email = 'user@example.com';
 ```
 
 ## Design notes
@@ -390,12 +391,60 @@ Each run checks that successful transfers have a correct debit and credit pair, 
 - Changing a user's status invalidates that user's existing tokens.
 - In-memory rate limiting (Bucket4j).
 
-### Failure testing and performance
+## Failure testing and performance
 
 - [Failure scenarios](FAILURE_SCENARIOS.md): partial writes, lost updates, deadlocks, duplicate requests, and database outages.
 - [Performance notes](PERFORMANCE_NOTES.md): lock contention on a heavily used account.
 
+### HTTP load testing (k6)
+
+Transfer API load testing was performed locally using k6 against the running Spring Boot application and a dedicated MySQL test database.
+
+**Test 1: Concurrent transfer requests**
+
+| Metric | Result |
+|---|---:|
+| Virtual users | 20 |
+| HTTP requests | 100 |
+| Successful transfers | 100 |
+| Failed transfers | 0 |
+| Average response time | 319.86 ms |
+| p90 response time | 690.03 ms |
+| p95 response time | 694.01 ms |
+| HTTP request rate | 45.89 req/s |
+
+**Test 2: Sustained load**
+
+| Metric | Result |
+|---|---:|
+| Virtual users | 20 |
+| Test duration | 30 seconds |
+| Completed iterations | 4,504 |
+| Successful transfers | 1,000 |
+| Failed transfers | 3,524 |
+| Average response time | 25.89 ms |
+| p90 response time | 104.02 ms |
+| p95 response time | 132.30 ms |
+| HTTP request rate | 71.59 req/s |
+
+The sustained test exercised the application's rate limiter. Requests exceeding the configured limit received HTTP 429 responses. The k6 success-rate threshold was not met because the test expected HTTP 201 for every request.
+
+The success and failure counters include 20 requests from iterations that were still in progress when the 30-second test ended. Therefore, the outcome counters do not exactly match the completed iteration count.
+
+**Database integrity verification**
+
+Across both runs, database queries verified:
+
+- 1,100 successful persisted transfers.
+- 2,200 ledger entries: 1,100 debits and 1,100 matching credits.
+- ₹1,10,000 in total debits and ₹1,10,000 in total credits.
+- ₹2,00,000 total balance conserved across 40 test accounts.
+
+These are local test results, not production capacity benchmarks. The sustained test also demonstrates rate-limiting behaviour rather than unrestricted backend throughput.
+
 ## Testing
+
+The latest recorded Maven test run completed with **41 tests, 0 failures, 0 errors, and 0 skipped**.
 
 Tests include integration tests that need a real MySQL server and write data to it. **Use only disposable local databases.**
 
@@ -410,15 +459,19 @@ Tests include integration tests that need a real MySQL server and write data to 
 3. Make sure `SPRING_DATASOURCE_URL` is **not** set, because it would redirect tests to that database.
 4. Run:
 
+   **Linux / macOS**
+
    ```bash
-   sh mvnw test                 # Linux / macOS
+   sh mvnw test
    ```
+
+   **Windows PowerShell**
 
    ```powershell
-   .\mvnw.cmd test              # Windows
+   .\mvnw.cmd test
    ```
 
-Test classes select the `test` profile themselves where needed. Coverage areas include transfer and deposit rollback, concurrent transfers and deadlocks, same-key concurrency, ledger consistency, outbox retries, Flyway startup, reconciliation, and a basic load test.
+Test classes select the `test` profile themselves where needed. Coverage areas include transfer and deposit rollback, concurrent transfers and deadlocks, same-key concurrency, ledger consistency, outbox retries, Flyway startup, reconciliation, and a basic service-level load test.
 
 ## Docker and monitoring
 
@@ -451,15 +504,13 @@ Stop with `docker compose down`.
 
 | Service | URL |
 |---|---|
-| API | http://localhost:8080 |
-| Prometheus | http://localhost:9090 |
-| Grafana | http://localhost:3000 |
+| API | [http://localhost:8080](http://localhost:8080) |
+| Prometheus | [http://localhost:9090](http://localhost:9090) |
+| Grafana | [http://localhost:3000](http://localhost:3000) |
 
 ### Grafana
 
 Sign in with the image's default credentials (`admin` / `admin`), change the password, and add a Prometheus data source with the URL `http://prometheus:9090`. The repository does not yet ship a dashboard definition.
-
-<!-- TODO: Export your dashboard JSON to monitoring/grafana/ and add a screenshot here. -->
 
 ### Metrics
 
@@ -522,7 +573,7 @@ monitoring/           Prometheus configuration
 | Deposits have no idempotency key, so a retried deposit is applied twice | Require `Idempotency-Key` on deposits |
 | No API changes an account's status | Admin endpoint to block or close accounts |
 | Transaction history page size is not capped, and idempotency records never expire | Page size limit and a cleanup job |
-| Tests call services directly and do not cover the HTTP or security layers | API-level integration tests, including concurrency |
+| Most automated tests call services directly; HTTP load testing covers the transfer endpoint, but full API and security integration coverage remains limited | More API-level integration tests, including security and concurrency |
 | Failed outbox events need manual attention | Alerting and a replay tool |
 | Tests require a manually prepared MySQL server | Testcontainers and continuous integration |
 | No independent security review or production load test | Security hardening and benchmarking |
