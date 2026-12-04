@@ -27,6 +27,7 @@ public class TransferProcessingService {
     private final LedgerEntryRepository ledgerEntryRepository;
     private final OutboxEventRepository outboxEventRepository;
 
+
     public TransferProcessingService(
             AccountRepository accountRepository,
             TransferRepository transferRepository,
@@ -130,6 +131,7 @@ public class TransferProcessingService {
                                 "Account not found: " + secondLockId
                         )
                 );
+
 
         Account fromAccount = firstLocked.getId()
                 .equals(request.fromAccountId())

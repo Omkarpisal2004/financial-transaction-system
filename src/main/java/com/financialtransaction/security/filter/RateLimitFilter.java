@@ -10,25 +10,34 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.beans.factory.annotation.Value;
 
 import java.io.IOException;
 import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
+
 @Component
 public class RateLimitFilter extends OncePerRequestFilter {
 
-    private static final int REQUEST_LIMIT = 10;
     private static final Duration WINDOW = Duration.ofMinutes(1);
+
+    private final int requestLimit;
 
     private final ConcurrentMap<String, Bucket> buckets =
             new ConcurrentHashMap<>();
 
+    public RateLimitFilter(
+            @Value("${app.rate-limit.requests:10}") int requestLimit
+    ) {
+        this.requestLimit = requestLimit;
+    }
+
     private Bucket newBucket() {
         Bandwidth limit = Bandwidth.classic(
-                REQUEST_LIMIT,
-                Refill.intervally(REQUEST_LIMIT, WINDOW)
+                requestLimit,
+                Refill.intervally(requestLimit, WINDOW)
         );
 
         return Bucket.builder()
@@ -47,7 +56,6 @@ public class RateLimitFilter extends OncePerRequestFilter {
                 || path.equals("/swagger-ui.html")
                 || request.getMethod().equalsIgnoreCase("OPTIONS");
     }
-
 
     @Override
     protected void doFilterInternal(

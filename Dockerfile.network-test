@@ -1,0 +1,24 @@
+FROM maven:3.9.9-eclipse-temurin-21 AS build
+
+WORKDIR /app
+
+COPY pom.xml .
+
+RUN mvn -B dependency:copy-dependencies \
+    -DincludeArtifactIds=mysql-connector-j \
+    -DoutputDirectory=target/dependency
+
+COPY NetworkTest.java .
+
+RUN javac -cp "target/dependency/*" NetworkTest.java
+
+FROM eclipse-temurin:21-jre
+
+WORKDIR /app
+
+COPY --from=build /app/NetworkTest.class .
+COPY --from=build /app/target/dependency/mysql-connector-j-*.jar ./mysql-connector-j.jar
+
+EXPOSE 10000
+
+ENTRYPOINT ["java", "-cp", ".:mysql-connector-j.jar", "NetworkTest"]
