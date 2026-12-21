@@ -7,6 +7,7 @@ import com.financialtransaction.account.entity.Currency;
 import com.financialtransaction.account.repository.AccountRepository;
 import com.financialtransaction.ledger.entity.EntryType;
 import com.financialtransaction.ledger.entity.LedgerEntry;
+import com.financialtransaction.ledger.repository.AccountLedgerBalance;
 import com.financialtransaction.ledger.repository.LedgerEntryRepository;
 import com.financialtransaction.security.userdetails.UserPrincipal;
 import com.financialtransaction.transfer.dto.TransferRequest;
@@ -27,7 +28,10 @@ import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -247,6 +251,68 @@ class LedgerConsistencyTest {
                 debit.getTransfer().getStatus()
         );
 
+        // 16. Verify grouped ledger balances.
+
+        List<AccountLedgerBalance> groupedBalances =
+                ledgerEntryRepository.calculateAllAccountLedgerBalances(
+                        EntryType.CREDIT,
+                        EntryType.DEBIT
+                );
+
+        Map<Long, AccountLedgerBalance> balancesByAccountId =
+                groupedBalances.stream()
+                        .collect(Collectors.toMap(
+                                AccountLedgerBalance::getAccountId,
+                                Function.identity()
+                        ));
+
+        BigDecimal sourceLedgerBalance =
+                ledgerEntryRepository.calculateLedgerBalance(
+                        sourceId,
+                        EntryType.CREDIT,
+                        EntryType.DEBIT
+                );
+
+        BigDecimal destinationLedgerBalance =
+                ledgerEntryRepository.calculateLedgerBalance(
+                        destinationId,
+                        EntryType.CREDIT,
+                        EntryType.DEBIT
+                );
+
+        assertEquals(
+                0,
+                balancesByAccountId.get(sourceId)
+                        .getLedgerBalance()
+                        .compareTo(sourceLedgerBalance),
+                "Grouped source ledger balance must match individual calculation"
+        );
+
+        assertEquals(
+                0,
+                balancesByAccountId.get(destinationId)
+                        .getLedgerBalance()
+                        .compareTo(destinationLedgerBalance),
+                "Grouped destination ledger balance must match individual calculation"
+        );
+
+
+        assertEquals(
+                0,
+                balancesByAccountId.get(sourceId)
+                        .getLedgerBalance()
+                        .compareTo(new BigDecimal("-1000.00")),
+                "Source account ledger balance should be -1000"
+        );
+
+        assertEquals(
+                0,
+                balancesByAccountId.get(destinationId)
+                        .getLedgerBalance()
+                        .compareTo(new BigDecimal("1000.00")),
+                "Destination account ledger balance should be 1000"
+        );
+
         System.out.println("=== LEDGER CONSISTENCY TEST RESULTS ===");
         System.out.println("Transaction ID: " + transferResponse.transactionId());
         System.out.println("Transfer amount: ₹" + transferAmount);
@@ -280,4 +346,5 @@ class LedgerConsistencyTest {
 
         return String.valueOf(number);
     }
+
 }

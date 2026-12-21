@@ -35,6 +35,29 @@ public interface LedgerEntryRepository extends JpaRepository<LedgerEntry,Long>, 
             @Param("debit") EntryType debit
     );
 
+
+    @Query("""
+        SELECT
+            le.account.id AS accountId,
+            COALESCE(
+                SUM(
+                    CASE
+                        WHEN le.entryType = :credit THEN le.amount
+                        WHEN le.entryType = :debit THEN -le.amount
+                        ELSE 0
+                    END
+                ),
+                0
+            ) AS ledgerBalance
+        FROM LedgerEntry le
+        GROUP BY le.account.id
+        """)
+    List<AccountLedgerBalance> calculateAllAccountLedgerBalances(
+            @Param("credit") EntryType credit,
+            @Param("debit") EntryType debit
+    );
+
+
     @EntityGraph(attributePaths = {"transfer", "account"})
     List<LedgerEntry> findByTransferId(Long transferId);
 }

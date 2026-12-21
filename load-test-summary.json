@@ -1,10 +1,10 @@
 {
-  "total_iterations": 4504,
-  "successful_transfers": 1000,
-  "failed_transfers": 3524,
-  "avg_response_ms": 25.890249580017603,
-  "p90_response_ms": 104.01775000000005,
-  "p95_response_ms": 132.30421999999984,
-  "http_request_rate": 71.589498712401,
-  "http_failure_rate": 0.7789566755083996
+  "total_iterations": 2359,
+  "successful_transfers": 2359,
+  "failed_transfers": 0,
+  "avg_response_ms": 141.79264730818147,
+  "p90_response_ms": 218.33612000000002,
+  "p95_response_ms": 271.0887199999998,
+  "http_request_rate": 78.30369591552687,
+  "http_failure_rate": 0
 }

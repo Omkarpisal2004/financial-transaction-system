@@ -8,6 +8,7 @@ import com.financialtransaction.audit.entity.AuditResult;
 import com.financialtransaction.audit.repository.AuditLogRepository;
 import com.financialtransaction.ledger.entity.EntryType;
 import com.financialtransaction.ledger.entity.LedgerEntry;
+import com.financialtransaction.ledger.repository.AccountLedgerBalance;
 import com.financialtransaction.ledger.repository.LedgerEntryRepository;
 import com.financialtransaction.reconciliation.dto.AccountReconciliationItem;
 import com.financialtransaction.reconciliation.dto.ReconciliationReport;
@@ -167,15 +168,28 @@ public class ReconciliationProcessingService {
 
         List<Account> accounts = accountRepository.findAll();
 
+// Fetch ledger balances for all accounts in one grouped query.
+        List<AccountLedgerBalance> groupedBalances =
+                ledgerEntryRepository.calculateAllAccountLedgerBalances(
+                        EntryType.CREDIT,
+                        EntryType.DEBIT
+                );
+
+        Map<Long, BigDecimal> ledgerBalancesByAccountId =
+                groupedBalances.stream()
+                        .collect(Collectors.toMap(
+                                AccountLedgerBalance::getAccountId,
+                                AccountLedgerBalance::getLedgerBalance
+                        ));
+
         for (Account account : accounts) {
 
             BigDecimal actualBalance = account.getBalance();
 
             BigDecimal ledgerBalance =
-                    ledgerEntryRepository.calculateLedgerBalance(
+                    ledgerBalancesByAccountId.getOrDefault(
                             account.getId(),
-                            EntryType.CREDIT,
-                            EntryType.DEBIT
+                            BigDecimal.ZERO
                     );
 
             List<String> issues = new ArrayList<>();
