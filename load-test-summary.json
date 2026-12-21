@@ -1,0 +1,10 @@
+{
+  "total_iterations": 4504,
+  "successful_transfers": 1000,
+  "failed_transfers": 3524,
+  "avg_response_ms": 25.890249580017603,
+  "p90_response_ms": 104.01775000000005,
+  "p95_response_ms": 132.30421999999984,
+  "http_request_rate": 71.589498712401,
+  "http_failure_rate": 0.7789566755083996
+}

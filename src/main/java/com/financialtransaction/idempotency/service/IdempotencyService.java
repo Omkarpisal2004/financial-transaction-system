@@ -27,7 +27,6 @@ public class IdempotencyService {
     }
 
     @Transactional(
-            propagation = Propagation.REQUIRES_NEW,
             readOnly = true
     )
     public Optional<IdempotencyRecord> findByKey(String idempotencyKey) {
