@@ -1,4 +1,4 @@
-﻿name: Financial Transaction System CI
+name: Financial Transaction System CI
 
 on:
   push:
@@ -46,6 +46,9 @@ jobs:
       - name: Grant execute permission to Maven Wrapper
         run: chmod +x mvnw
 
+      - name: Create Flyway test database
+        run: |
+          mysql -h 127.0.0.1 -uroot -pci_mysql_password -e "CREATE DATABASE financial_transaction_flyway_check"
       - name: Run tests
         run: ./mvnw clean test
 
